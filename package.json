@@ -1,0 +1,13 @@
+{
+  "name": "scanin-mvp",
+  "version": "1.0.0",
+  "description": "ScanIn MVP - Students helping students at TUKE (Node.js + SQLite + QR Auth)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/mvp.test.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}

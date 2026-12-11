@@ -32,6 +32,20 @@ function initDatabase(dbPath) {
       languages TEXT NOT NULL DEFAULT 'SK, EN',
       bio TEXT NOT NULL DEFAULT '',
       is_mentor INTEGER NOT NULL DEFAULT 0,
+      email_verified INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS email_verifications (
+      email TEXT PRIMARY KEY,
+      code_hash TEXT NOT NULL,
+      name TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      faculty TEXT NOT NULL DEFAULT 'FEI',
+      year INTEGER NOT NULL DEFAULT 1,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      expires_at TEXT NOT NULL,
+      last_sent_at TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
 
@@ -134,6 +148,11 @@ function initDatabase(dbPath) {
       PRIMARY KEY (user_id, kind, target_id)
     );
   `);
+
+  const userCols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+  if (!userCols.includes('email_verified')) {
+    db.exec('ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0;');
+  }
 
   seedDatabase(db);
   return db;

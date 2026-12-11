@@ -11,9 +11,32 @@ const {
   clearSessionCookie,
   verifyGoogleIdToken,
 } = require('./auth');
+const { sendVerificationEmail } = require('./mailer');
 
 const FACULTIES = new Set(['FEI', 'FBERG', 'SvF']);
 const MAX_BODY_BYTES = 2_500_000;
+const OTP_TTL_MS = 15 * 60 * 1000;
+const OTP_RESEND_COOLDOWN_MS = 30 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
+
+function isAllowedEmail(email, config) {
+  const domains = config.allowedEmailDomains || [];
+  if (!domains.length) return true;
+  const at = email.lastIndexOf('@');
+  if (at < 1) return false;
+  const domain = email.slice(at + 1).toLowerCase();
+  return domains.includes(domain);
+}
+
+function allowedEmailError(config) {
+  const domains = config.allowedEmailDomains || ['student.tuke.sk'];
+  const formatted = domains.map((d) => `@${d}`).join(', ');
+  return `Registrácia je povolená iba so študentskou adresou (${formatted}). Učiteľské (@tuke.sk) ani súkromné e-maily nie sú povolené.`;
+}
+
+function hashOtp(email, code) {
+  return crypto.createHash('sha256').update(`${email}:${String(code).trim()}`).digest();
+}
 
 function makeId(prefix = 'id') {
   return `${prefix}-${Date.now().toString(36)}-${crypto.randomBytes(5).toString('hex')}`;
@@ -292,6 +315,8 @@ function buildBootstrapPayload(db, user, config) {
       allowGuestMode: config.allowGuestMode,
       googleClientId: config.googleClientId,
       allowDemoGoogle: config.allowDemoGoogle,
+      allowedEmailDomains: config.allowedEmailDomains || ['student.tuke.sk'],
+      requireEmailVerification: config.requireEmailVerification !== false,
     },
     subjects,
     mySubjectIds,
@@ -328,6 +353,8 @@ async function handleApi(db, req, res, urlObj, config) {
         allowGuestMode: config.allowGuestMode,
         googleClientId: config.googleClientId,
         allowDemoGoogle: config.allowDemoGoogle,
+        allowedEmailDomains: config.allowedEmailDomains || ['student.tuke.sk'],
+        requireEmailVerification: config.requireEmailVerification !== false,
       });
     }
 
@@ -339,6 +366,8 @@ async function handleApi(db, req, res, urlObj, config) {
         allowGuestMode: config.allowGuestMode,
         googleClientId: config.googleClientId,
         allowDemoGoogle: config.allowDemoGoogle,
+        allowedEmailDomains: config.allowedEmailDomains || ['student.tuke.sk'],
+        requireEmailVerification: config.requireEmailVerification !== false,
       });
     }
 
@@ -354,6 +383,9 @@ async function handleApi(db, req, res, urlObj, config) {
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         return sendJson(res, 400, { error: 'Zadaj platný e-mail.' });
       }
+      if (!isAllowedEmail(email, config)) {
+        return sendJson(res, 400, { error: allowedEmailError(config) });
+      }
       if (password.length < 6) {
         return sendJson(res, 400, { error: 'Heslo musí mať aspoň 6 znakov.' });
       }
@@ -363,26 +395,161 @@ async function handleApi(db, req, res, urlObj, config) {
         return sendJson(res, 409, { error: 'Účet s týmto e-mailom už existuje. Prihlás sa.' });
       }
 
-      const userId = makeId('user');
-      const now = new Date().toISOString();
+      const passHash = hashPassword(password);
+      const now = new Date();
+      const nowIso = now.toISOString();
+
+      if (config.requireEmailVerification === false) {
+        const userId = makeId('user');
+        db.prepare(
+          `INSERT INTO users (id, name, email, password_hash, faculty, year, languages, bio, is_mentor, email_verified, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'SK, EN', '', 0, 0, ?)`
+        ).run(userId, name, email, passHash, faculty, year, nowIso);
+
+        const { token } = createSession(db, userId);
+        const user = {
+          id: userId,
+          name,
+          email,
+          faculty,
+          year,
+          languages: 'SK, EN',
+          bio: '',
+          isMentor: false,
+          emailVerified: false,
+          hasGoogle: false,
+        };
+        return sendJson(res, 201, { user }, { 'Set-Cookie': buildSessionCookie(token, req) });
+      }
+
+      const code = String(crypto.randomInt(100000, 1000000));
+      const mailResult = await sendVerificationEmail(config, { to: email, name, code });
+      const codeHashHex = hashOtp(email, code).toString('hex');
+      const expiresAt = new Date(now.getTime() + OTP_TTL_MS).toISOString();
+
       db.prepare(
-        `INSERT INTO users (id, name, email, password_hash, faculty, year, languages, bio, is_mentor, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'SK, EN', '', 0, ?)`
-      ).run(userId, name, email, hashPassword(password), faculty, year, now);
+        `INSERT INTO email_verifications (email, code_hash, name, password_hash, faculty, year, attempts, expires_at, last_sent_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+         ON CONFLICT(email) DO UPDATE SET
+           code_hash = excluded.code_hash,
+           name = excluded.name,
+           password_hash = excluded.password_hash,
+           faculty = excluded.faculty,
+           year = excluded.year,
+           attempts = 0,
+           expires_at = excluded.expires_at,
+           last_sent_at = excluded.last_sent_at`
+      ).run(email, codeHashHex, name, passHash, faculty, year, expiresAt, nowIso, nowIso);
+
+      return sendJson(res, 202, {
+        verificationRequired: true,
+        email,
+        delivered: mailResult.delivered,
+        previewCode: mailResult.previewCode,
+        expiresInMinutes: 15,
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/auth/verify-email') {
+      const body = await readJsonBody(req);
+      const email = String(body.email || '').trim().toLowerCase();
+      const code = String(body.code || '').replace(/\s+/g, '');
+
+      if (!email || !/^\d{6}$/.test(code)) {
+        return sendJson(res, 400, { error: 'Zadaj 6-miestny číselný kód z e-mailu.' });
+      }
+
+      const pending = db.prepare('SELECT * FROM email_verifications WHERE email = ?').get(email);
+      if (!pending) {
+        return sendJson(res, 400, { error: 'Overenie sa nenašlo alebo už vypršalo. Zaregistruj sa znova.' });
+      }
+      if (Date.parse(pending.expires_at) <= Date.now()) {
+        db.prepare('DELETE FROM email_verifications WHERE email = ?').run(email);
+        return sendJson(res, 400, { error: 'Platnosť kódu vypršala. Vyžiadaj si nový kód.' });
+      }
+      if (pending.attempts >= OTP_MAX_ATTEMPTS) {
+        db.prepare('DELETE FROM email_verifications WHERE email = ?').run(email);
+        return sendJson(res, 429, { error: 'Príliš veľa nesprávnych pokusov. Zaregistruj sa znova.' });
+      }
+
+      const expectedBuf = Buffer.from(pending.code_hash, 'hex');
+      const actualBuf = hashOtp(email, code);
+      const valid = expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
+
+      if (!valid) {
+        const nextAttempts = pending.attempts + 1;
+        db.prepare('UPDATE email_verifications SET attempts = ? WHERE email = ?').run(nextAttempts, email);
+        const left = OTP_MAX_ATTEMPTS - nextAttempts;
+        return sendJson(res, 400, {
+          error: left > 0 ? `Nesprávny overovací kód. Zostávajúce pokusy: ${left}.` : 'Nesprávny kód. Zaregistruj sa znova.',
+        });
+      }
+
+      const exists = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+      if (exists) {
+        db.prepare('DELETE FROM email_verifications WHERE email = ?').run(email);
+        return sendJson(res, 409, { error: 'Účet s týmto e-mailom už existuje. Prihlás sa.' });
+      }
+
+      const userId = makeId('user');
+      const nowIso = new Date().toISOString();
+      db.exec('BEGIN');
+      try {
+        db.prepare(
+          `INSERT INTO users (id, name, email, password_hash, faculty, year, languages, bio, is_mentor, email_verified, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'SK, EN', '', 0, 1, ?)`
+        ).run(userId, pending.name, email, pending.password_hash, pending.faculty, pending.year, nowIso);
+        db.prepare('DELETE FROM email_verifications WHERE email = ?').run(email);
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
 
       const { token } = createSession(db, userId);
       const user = {
         id: userId,
-        name,
+        name: pending.name,
         email,
-        faculty,
-        year,
+        faculty: pending.faculty,
+        year: pending.year,
         languages: 'SK, EN',
         bio: '',
         isMentor: false,
+        emailVerified: true,
         hasGoogle: false,
       };
       return sendJson(res, 201, { user }, { 'Set-Cookie': buildSessionCookie(token, req) });
+    }
+
+    if (method === 'POST' && pathname === '/api/auth/resend-code') {
+      const body = await readJsonBody(req);
+      const email = String(body.email || '').trim().toLowerCase();
+      const pending = db.prepare('SELECT * FROM email_verifications WHERE email = ?').get(email);
+      if (!pending) {
+        return sendJson(res, 404, { error: 'Čakajúca registrácia sa nenašla. Zaregistruj sa znova.' });
+      }
+      if (Date.now() - Date.parse(pending.last_sent_at) < OTP_RESEND_COOLDOWN_MS) {
+        return sendJson(res, 429, { error: 'Počkaj prosím 30 sekúnd pred opätovným odoslaním kódu.' });
+      }
+
+      const code = String(crypto.randomInt(100000, 1000000));
+      const mailResult = await sendVerificationEmail(config, { to: email, name: pending.name, code });
+      const now = new Date();
+      db.prepare(
+        `UPDATE email_verifications SET code_hash = ?, attempts = 0, expires_at = ?, last_sent_at = ? WHERE email = ?`
+      ).run(
+        hashOtp(email, code).toString('hex'),
+        new Date(now.getTime() + OTP_TTL_MS).toISOString(),
+        now.toISOString(),
+        email
+      );
+
+      return sendJson(res, 200, {
+        ok: true,
+        delivered: mailResult.delivered,
+        previewCode: mailResult.previewCode,
+      });
     }
 
     if (method === 'POST' && pathname === '/api/auth/login') {
@@ -408,6 +575,7 @@ async function handleApi(db, req, res, urlObj, config) {
         languages: row.languages,
         bio: row.bio,
         isMentor: Boolean(row.is_mentor),
+        emailVerified: Boolean(row.email_verified),
         hasGoogle: Boolean(row.google_sub),
       };
       return sendJson(res, 200, { user }, { 'Set-Cookie': buildSessionCookie(token, req) });
@@ -439,6 +607,10 @@ async function handleApi(db, req, res, urlObj, config) {
         });
       }
 
+      if (!isAllowedEmail(gUser.email, config)) {
+        return sendJson(res, 403, { error: allowedEmailError(config) });
+      }
+
       let row =
         db.prepare('SELECT * FROM users WHERE google_sub = ?').get(gUser.sub) ||
         db.prepare('SELECT * FROM users WHERE email = ?').get(gUser.email);
@@ -448,13 +620,14 @@ async function handleApi(db, req, res, urlObj, config) {
         const now = new Date().toISOString();
         const faculty = FACULTIES.has(body.faculty) ? body.faculty : 'FEI';
         db.prepare(
-          `INSERT INTO users (id, name, email, google_sub, faculty, year, languages, bio, is_mentor, created_at)
-           VALUES (?, ?, ?, ?, ?, 1, 'SK, EN', '', 0, ?)`
+          `INSERT INTO users (id, name, email, google_sub, faculty, year, languages, bio, is_mentor, email_verified, created_at)
+           VALUES (?, ?, ?, ?, ?, 1, 'SK, EN', '', 0, 1, ?)`
         ).run(userId, gUser.name, gUser.email, gUser.sub, faculty, now);
         row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
       } else if (!row.google_sub) {
-        db.prepare('UPDATE users SET google_sub = ? WHERE id = ?').run(gUser.sub, row.id);
+        db.prepare('UPDATE users SET google_sub = ?, email_verified = 1 WHERE id = ?').run(gUser.sub, row.id);
         row.google_sub = gUser.sub;
+        row.email_verified = 1;
       }
 
       const { token } = createSession(db, row.id);
@@ -467,6 +640,7 @@ async function handleApi(db, req, res, urlObj, config) {
         languages: row.languages,
         bio: row.bio,
         isMentor: Boolean(row.is_mentor),
+        emailVerified: Boolean(row.email_verified),
         hasGoogle: true,
       };
       return sendJson(res, 200, { user }, { 'Set-Cookie': buildSessionCookie(token, req) });
@@ -936,7 +1110,7 @@ async function handleApi(db, req, res, urlObj, config) {
 
     return sendJson(res, 404, { error: 'Endpoint sa nenašiel.' });
   } catch (err) {
-    if (err.status === 400 || err.status === 413) {
+    if (err.status === 400 || err.status === 413 || err.status === 503) {
       return sendJson(res, err.status, { error: err.message });
     }
     console.error('API Error:', err);

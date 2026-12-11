@@ -71,7 +71,7 @@ function getAuthenticatedUser(db, req) {
   const tokenHash = hashSessionToken(rawToken);
   const row = db
     .prepare(`
-      SELECT u.id, u.email, u.name, u.faculty, u.year, u.languages, u.bio, u.is_mentor, s.expires_at
+      SELECT u.id, u.email, u.name, u.faculty, u.year, u.languages, u.bio, u.is_mentor, u.email_verified, s.expires_at
       FROM sessions s
       JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = ?
@@ -91,6 +91,7 @@ function getAuthenticatedUser(db, req) {
     languages: row.languages,
     bio: row.bio,
     isMentor: Boolean(row.is_mentor),
+    emailVerified: Boolean(row.email_verified),
     rawToken,
   };
 }

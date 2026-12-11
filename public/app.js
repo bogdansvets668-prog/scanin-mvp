@@ -62,9 +62,16 @@
     view: 'auth',
     authTab: ENTRY_MODE === 'qr' ? 'register' : 'login',
     authError: '',
+    pendingVerification: null,
     qrEntry: ENTRY_MODE === 'qr',
     qrTargetUrl: `${window.location.origin}/?entry=qr`,
-    config: { allowGuestMode: true, googleClientId: '', allowDemoGoogle: false },
+    config: {
+      allowGuestMode: true,
+      googleClientId: '',
+      allowDemoGoogle: false,
+      allowedEmailDomains: ['student.tuke.sk'],
+      requireEmailVerification: true,
+    },
     user: null,
     isGuest: false,
     subjects: [],
@@ -275,6 +282,53 @@
     const tab = S.authTab;
     const gConfigured = Boolean(S.config.googleClientId);
     const gDemo = Boolean(S.config.allowDemoGoogle);
+    const domains = S.config.allowedEmailDomains || [];
+    const studentOnly = domains.length === 1 && domains[0] === 'student.tuke.sk';
+    const domainHint = domains.length
+      ? `Povolené sú iba študentské e-maily (${domains.map((d) => '@' + d).join(', ')}).`
+      : '';
+
+    if (S.pendingVerification) {
+      const pv = S.pendingVerification;
+      return `
+        <div class="auth-wrap">
+          <div class="auth-card">
+            <div class="between">
+              <div class="logo">ScanIn<small>OVERENIE ŠTUDENTA TUKE</small></div>
+              <button type="button" class="mini-button theme-toggle" data-act="theme">${activeTheme === 'dark' ? 'Svetlá' : 'Tmavá'}</button>
+            </div>
+            <div class="note" style="margin-top:16px">
+              <strong>Zadaj overovací kód</strong>
+              <p style="margin:4px 0 0">${
+                pv.delivered
+                  ? `Poslali sme 6-miestny kód na študentskú adresu <strong>${esc(pv.email)}</strong>.`
+                  : `Overujeme študentskú adresu <strong>${esc(pv.email)}</strong>.`
+              }</p>
+            </div>
+            ${
+              pv.previewCode
+                ? `<div class="note" style="background:#fff9ec;border-color:#eed6a1;color:#6e4f12">
+                     <strong>Testovací režim (bez nastaveného e-mailového servera):</strong>
+                     <p style="margin:4px 0 0">Overovací kód: <strong style="font-size:18px;letter-spacing:2px">${esc(pv.previewCode)}</strong></p>
+                   </div>`
+                : ''
+            }
+            ${S.authError ? `<div class="note" style="background:#fff1f3;border-color:#f5d7dc;color:#8e253b">${esc(S.authError)}</div>` : ''}
+            <form id="verifyEmailForm">
+              <label class="field">
+                <span>6-miestny kód z e-mailu *</span>
+                <input name="code" inputmode="numeric" pattern="\\d{6}" maxlength="6" required autocomplete="one-time-code" placeholder="123456" style="font-size:24px;letter-spacing:6px;text-align:center;font-weight:800">
+              </label>
+              <button class="btn" type="submit" style="width:100%">Overiť kód a vytvoriť účet</button>
+            </form>
+            <div class="actions" style="justify-content:space-between;margin-top:14px">
+              ${action('Poslať kód znova', 'resend-code', 'secondary small')}
+              ${action('← Zmeniť údaje', 'cancel-verify', 'ghost small')}
+            </div>
+          </div>
+        </div>
+      `;
+    }
 
     return `
       <div class="auth-wrap">
@@ -288,9 +342,9 @@
             S.qrEntry
               ? `<div class="note" style="margin-top:16px">
                    <strong>Vstup cez QR kód</strong>
-                   <p style="margin:4px 0 0">Naskenoval/a si QR kód ScanIn. Zaregistruj sa alebo sa prihlás do svojho účtu — pri ďalšom skene ťa už prehliadač prihlási automaticky.</p>
+                   <p style="margin:4px 0 0">Naskenoval/a si QR kód ScanIn. Zaregistruj sa svojím študentským e-mailom TUKE alebo sa prihlás — pri ďalšom skene ťa prehliadač prihlási automaticky.</p>
                  </div>`
-              : `<p class="sub" style="margin-top:14px">Prihlás sa alebo si vytvor študentský účet pre prístup k otázkam, predmetom a mentorom.</p>`
+              : `<p class="sub" style="margin-top:14px">Prihlás sa alebo si vytvor overený študentský účet TUKE pre prístup k otázkam, predmetom a mentorom.</p>`
           }
 
           ${S.authError ? `<div class="note" style="background:#fff1f3;border-color:#f5d7dc;color:#8e253b">${esc(S.authError)}</div>` : ''}
@@ -308,8 +362,9 @@
                      <input name="name" required minlength="2" maxlength="60" placeholder="Napr. Jana Nováková">
                    </label>
                    <label class="field">
-                     <span>Univerzitný alebo osobný e-mail *</span>
-                     <input name="email" type="email" required maxlength="120" placeholder="jana@student.tuke.sk">
+                     <span>${studentOnly ? 'Študentský e-mail TUKE (@student.tuke.sk) *' : 'Univerzitný e-mail *'}</span>
+                     <input name="email" type="email" required maxlength="120" placeholder="meno.priezvisko@student.tuke.sk">
+                     ${domainHint ? `<small class="meta" style="display:block;margin-top:6px">${esc(domainHint)}${S.config.requireEmailVerification ? ' Na e-mail pošleme overovací kód.' : ''}</small>` : ''}
                    </label>
                    <label class="field">
                      <span>Heslo (min. 6 znakov) *</span>
@@ -1460,7 +1515,10 @@
                ${action('Registrovať sa / Prihlásiť sa', 'go-auth', '')}
              </div>`
           : `<div class="card">
-               <h3>Môj účet</h3>
+               <div class="between">
+                 <h3>Môj účet</h3>
+                 ${S.user.emailVerified ? '<span class="badge done">✓ Overený študent TUKE</span>' : ''}
+               </div>
                <p>Prihlásený ako <strong>${esc(S.user.email || S.user.name)}</strong></p>
                <form id="profileForm">
                  <label class="field"><span>Zobrazované meno</span><input name="name" required minlength="2" maxlength="60" value="${esc(S.user.name)}"></label>
@@ -1688,13 +1746,39 @@
     if (cmd === 'auth-tab') {
       S.authTab = val === 'login' ? 'login' : 'register';
       S.authError = '';
+      S.pendingVerification = null;
       render();
       return;
     }
     if (cmd === 'go-auth') {
       S.authTab = 'register';
       S.authError = '';
+      S.pendingVerification = null;
       nav('auth');
+      return;
+    }
+    if (cmd === 'cancel-verify') {
+      S.pendingVerification = null;
+      S.authError = '';
+      render();
+      return;
+    }
+    if (cmd === 'resend-code') {
+      if (!S.pendingVerification?.email) return;
+      try {
+        const res = await api('/api/auth/resend-code', {
+          method: 'POST',
+          body: JSON.stringify({ email: S.pendingVerification.email }),
+        });
+        S.pendingVerification.delivered = res.delivered;
+        S.pendingVerification.previewCode = res.previewCode;
+        S.authError = '';
+        render();
+        toast('Nový overovací kód bol odoslaný.');
+      } catch (err) {
+        S.authError = err.message;
+        render();
+      }
       return;
     }
     if (cmd === 'open-qr-public') {
@@ -2064,15 +2148,55 @@
 
     if (f.id === 'registerForm') {
       try {
-        await api('/api/auth/register', {
+        const emailVal = String(d.email || '').trim().toLowerCase();
+        const allowed = S.config.allowedEmailDomains || [];
+        if (allowed.length && !allowed.some((dom) => emailVal.endsWith(`@${dom}`))) {
+          S.authError = `Zadaj svoju študentskú adresu (${allowed.map((dom) => '@' + dom).join(', ')}).`;
+          render();
+          return;
+        }
+        const res = await api('/api/auth/register', {
           method: 'POST',
           body: JSON.stringify(d),
         });
         S.authError = '';
+        if (res.verificationRequired) {
+          S.pendingVerification = {
+            email: res.email,
+            delivered: res.delivered,
+            previewCode: res.previewCode,
+          };
+          render();
+          toast(res.delivered ? 'Overovací kód bol odoslaný na e-mail.' : 'Zadaj overovací kód.');
+          return;
+        }
         S.qrEntry = false;
         await loadBootstrap();
         nav('home');
         toast('Účet vytvorený! Vitaj v ScanIn.');
+      } catch (err) {
+        S.authError = err.message;
+        render();
+      }
+      return;
+    }
+
+    if (f.id === 'verifyEmailForm') {
+      if (!S.pendingVerification?.email) return;
+      try {
+        await api('/api/auth/verify-email', {
+          method: 'POST',
+          body: JSON.stringify({
+            email: S.pendingVerification.email,
+            code: d.code,
+          }),
+        });
+        S.authError = '';
+        S.pendingVerification = null;
+        S.qrEntry = false;
+        await loadBootstrap();
+        nav('home');
+        toast('Študentský účet TUKE overený! Vitaj v ScanIn.');
       } catch (err) {
         S.authError = err.message;
         render();
@@ -2323,6 +2447,8 @@
         allowGuestMode: me.allowGuestMode,
         googleClientId: me.googleClientId,
         allowDemoGoogle: me.allowDemoGoogle,
+        allowedEmailDomains: me.allowedEmailDomains || ['student.tuke.sk'],
+        requireEmailVerification: me.requireEmailVerification !== false,
       };
       if (me.authenticated) {
         await loadBootstrap();

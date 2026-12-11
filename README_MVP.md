@@ -53,7 +53,24 @@ npm start
 
 *(Якщо потрібно показати Google-кнопку на офлайн-презентації без інтернету, можна тимчасово поставити `ALLOW_DEMO_GOOGLE=true` у `.env`.)*
 
-## 6. Автоматичні тести
+## 6. Підтвердження реальних студентів TUKE (`@student.tuke.sk` + код на пошту)
+За замовчуванням увімкнено:
+- `ALLOWED_EMAIL_DOMAINS=student.tuke.sk` — реєструватися можуть лише студенти з адресою `@student.tuke.sk` (викладацькі `@tuke.sk` та особисті `@gmail.com` не приймаються).
+- `REQUIRE_EMAIL_VERIFICATION=true` — під час реєстрації формується 6-значний одноразовий код (діє 15 хвилин, максимум 5 спроб). Акаунт створюється лише після введення правильного коду.
+
+### Як увімкнути реальну відправку листів на `@student.tuke.sk` (на Render або локально)
+Найпростіше без власного домену — через **Brevo** (300 безкоштовних листів на день):
+1. Зареєструйтеся на [brevo.com](https://www.brevo.com) і підтвердіть свою пошту відправника (*Senders*).
+2. Створіть API-ключ (*SMTP & API → API Keys*).
+3. У `.env` (або в *Environment Variables* на Render) додайте:
+   ```env
+   BREVO_API_KEY=ваш-ключ-brevo
+   MAIL_FROM=ScanIn TUKE <ваша-підтверджена-пошта@gmail.com>
+   ALLOW_DEV_OTP_PREVIEW=false
+   ```
+*(Також підтримуються `RESEND_API_KEY` або будь-яке `SMTP_HOST`/`SMTP_USER`/`SMTP_PASS`, наприклад Gmail App Password. Якщо жоден поштовий сервіс не підключено і `ALLOW_DEV_OTP_PREVIEW=true`, код показується у тестовому блоці на екрані та в логах сервера.)*
+
+## 7. Автоматичні тести
 ```bash
 node --test test/mvp.test.js
 ```

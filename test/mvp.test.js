@@ -16,6 +16,9 @@ function startTestServer(overrides = {}) {
     allowGuestMode: true,
     googleClientId: '',
     allowDemoGoogle: false,
+    allowedEmailDomains: ['student.tuke.sk'],
+    requireEmailVerification: true,
+    allowDevOtpPreview: true,
     ...overrides,
   });
 
@@ -73,10 +76,28 @@ function startTestServer(overrides = {}) {
     });
   }
 
+  async function registerVerifiedStudent({ name, email, password, faculty = 'FEI', year = 2 }) {
+    const reg = await req('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ name, email, password, faculty, year }),
+    });
+    assert.equal(reg.status, 202);
+    assert.equal(reg.json.verificationRequired, true);
+    assert.ok(/^\d{6}$/.test(reg.json.previewCode));
+
+    const verify = await req('/api/auth/verify-email', {
+      method: 'POST',
+      body: JSON.stringify({ email, code: reg.json.previewCode }),
+    });
+    assert.equal(verify.status, 201);
+    return verify;
+  }
+
   return {
     db,
     config,
     req,
+    registerVerifiedStudent,
     close: async () => {
       db.close();
     },
@@ -97,58 +118,131 @@ test('Database seeds TUKE catalog, demo mentors, and demo Q&A', async () => {
   }
 });
 
-test('Registration, session auto-login (QR), logout, and login flow', async () => {
+test('TUKE @student.tuke.sk domain enforcement & 6-digit OTP verification flow', async () => {
   const app = startTestServer();
   try {
-    const me0 = await app.req('/api/auth/me');
-    assert.equal(me0.status, 200);
-    assert.equal(me0.json.authenticated, false);
+    // Reject personal email
+    const gmail = await app.req('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'Jana Test',
+        email: 'jana@gmail.com',
+        password: 'secret123',
+      }),
+    });
+    assert.equal(gmail.status, 400);
 
+    // Reject teacher @tuke.sk email
+    const teacher = await app.req('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'Simona Hreskova',
+        email: 'simona.hreskova@tuke.sk',
+        password: 'secret123',
+      }),
+    });
+    assert.equal(teacher.status, 400);
+
+    // Start valid student registration -> pending OTP
     const reg = await app.req('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify({
         name: 'Jana Kováčová',
-        email: 'jana@tuke.sk',
+        email: 'jana.kovacova@student.tuke.sk',
         password: 'secret123',
         faculty: 'FEI',
         year: 2,
       }),
     });
-    assert.equal(reg.status, 201);
-    assert.equal(reg.json.user.name, 'Jana Kováčová');
-    assert.ok(reg.cookie.includes('scanin_session='));
+    assert.equal(reg.status, 202);
+    assert.equal(reg.json.verificationRequired, true);
+    assert.ok(/^\d{6}$/.test(reg.json.previewCode));
 
+    // User cannot log in before verifying email
+    const earlyLogin = await app.req('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email: 'jana.kovacova@student.tuke.sk', password: 'secret123' }),
+    });
+    assert.equal(earlyLogin.status, 401);
+
+    // Wrong OTP fails
+    const badCode = await app.req('/api/auth/verify-email', {
+      method: 'POST',
+      body: JSON.stringify({ email: 'jana.kovacova@student.tuke.sk', code: '000000' }),
+    });
+    assert.equal(badCode.status, 400);
+
+    // Valid OTP creates verified account & session
+    const verify = await app.req('/api/auth/verify-email', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: 'jana.kovacova@student.tuke.sk',
+        code: reg.json.previewCode,
+      }),
+    });
+    assert.equal(verify.status, 201);
+    assert.equal(verify.json.user.emailVerified, true);
+    assert.ok(verify.cookie.includes('scanin_session='));
+
+    // Duplicate registration rejected
     const dup = await app.req('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify({
         name: 'Jana 2',
-        email: 'jana@tuke.sk',
+        email: 'jana.kovacova@student.tuke.sk',
         password: 'secret123',
       }),
     });
     assert.equal(dup.status, 409);
 
-    const me1 = await app.req('/api/auth/me', { cookie: reg.cookie });
+    // Returning via QR with saved cookie -> auto-authenticated
+    const me1 = await app.req('/api/auth/me', { cookie: verify.cookie });
     assert.equal(me1.json.authenticated, true);
-    assert.equal(me1.json.user.email, 'jana@tuke.sk');
+    assert.equal(me1.json.user.email, 'jana.kovacova@student.tuke.sk');
+    assert.equal(me1.json.user.emailVerified, true);
 
-    const out = await app.req('/api/auth/logout', { method: 'POST', cookie: reg.cookie });
+    // Logout and login with password
+    const out = await app.req('/api/auth/logout', { method: 'POST', cookie: verify.cookie });
     assert.equal(out.status, 200);
-    const me2 = await app.req('/api/auth/me', { cookie: reg.cookie });
+    const me2 = await app.req('/api/auth/me', { cookie: verify.cookie });
     assert.equal(me2.json.authenticated, false);
-
-    const badLogin = await app.req('/api/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ email: 'jana@tuke.sk', password: 'wrong' }),
-    });
-    assert.equal(badLogin.status, 401);
 
     const goodLogin = await app.req('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ email: 'jana@tuke.sk', password: 'secret123' }),
+      body: JSON.stringify({ email: 'jana.kovacova@student.tuke.sk', password: 'secret123' }),
     });
     assert.equal(goodLogin.status, 200);
-    assert.equal(goodLogin.json.user.email, 'jana@tuke.sk');
+    assert.equal(goodLogin.json.user.emailVerified, true);
+  } finally {
+    await app.close();
+  }
+});
+
+test('OTP brute-force lock after 5 wrong attempts', async () => {
+  const app = startTestServer();
+  try {
+    await app.req('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'Bohdan Shvets',
+        email: 'bohdan.shvets@student.tuke.sk',
+        password: 'password123',
+      }),
+    });
+
+    for (let i = 0; i < 5; i++) {
+      const attempt = await app.req('/api/auth/verify-email', {
+        method: 'POST',
+        body: JSON.stringify({ email: 'bohdan.shvets@student.tuke.sk', code: '999999' }),
+      });
+      assert.equal(attempt.status, 400);
+    }
+
+    const sixth = await app.req('/api/auth/verify-email', {
+      method: 'POST',
+      body: JSON.stringify({ email: 'bohdan.shvets@student.tuke.sk', code: '999999' }),
+    });
+    assert.equal(sixth.status, 429);
   } finally {
     await app.close();
   }
@@ -188,23 +282,17 @@ test('Guest mode ON vs OFF enforcement on read and write endpoints', async () =>
 test('Subjects, timetable bulk import, Q&A, mentoring, chat, and meetings flow', async () => {
   const app = startTestServer();
   try {
-    const student = await app.req('/api/auth/register', {
-      method: 'POST',
-      body: JSON.stringify({
-        name: 'Študent Marek',
-        email: 'student@tuke.sk',
-        password: 'password1',
-        faculty: 'FEI',
-      }),
+    const student = await app.registerVerifiedStudent({
+      name: 'Študent Marek',
+      email: 'marek.student@student.tuke.sk',
+      password: 'password1',
+      faculty: 'FEI',
     });
-    const mentor = await app.req('/api/auth/register', {
-      method: 'POST',
-      body: JSON.stringify({
-        name: 'Mentor Lucia',
-        email: 'mentor@tuke.sk',
-        password: 'password1',
-        faculty: 'FEI',
-      }),
+    const mentor = await app.registerVerifiedStudent({
+      name: 'Mentor Lucia',
+      email: 'lucia.mentor@student.tuke.sk',
+      password: 'password1',
+      faculty: 'FEI',
     });
 
     const mp = await app.req('/api/mentor-profile', {

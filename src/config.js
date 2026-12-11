@@ -36,7 +36,22 @@ function parseBool(val, fallback) {
   return fallback;
 }
 
+function parseList(val, fallback) {
+  if (val === undefined || val === null) return fallback;
+  const trimmed = String(val).trim();
+  if (trimmed === '') return [];
+  return trimmed
+    .split(',')
+    .map((s) => s.trim().toLowerCase().replace(/^@/, ''))
+    .filter(Boolean);
+}
+
 function getConfig() {
+  const brevoApiKey = (process.env.BREVO_API_KEY || '').trim();
+  const resendApiKey = (process.env.RESEND_API_KEY || '').trim();
+  const smtpHost = (process.env.SMTP_HOST || '').trim();
+  const hasRealMailer = Boolean(brevoApiKey || resendApiKey || smtpHost);
+
   return {
     port: Number(process.env.PORT) || 3000,
     host: process.env.HOST || '0.0.0.0',
@@ -44,6 +59,16 @@ function getConfig() {
     allowGuestMode: parseBool(process.env.ALLOW_GUEST_MODE, true),
     googleClientId: (process.env.GOOGLE_CLIENT_ID || '').trim(),
     allowDemoGoogle: parseBool(process.env.ALLOW_DEMO_GOOGLE, false),
+    allowedEmailDomains: parseList(process.env.ALLOWED_EMAIL_DOMAINS, ['student.tuke.sk']),
+    requireEmailVerification: parseBool(process.env.REQUIRE_EMAIL_VERIFICATION, true),
+    allowDevOtpPreview: parseBool(process.env.ALLOW_DEV_OTP_PREVIEW, !hasRealMailer),
+    mailFrom: (process.env.MAIL_FROM || process.env.SMTP_USER || 'ScanIn TUKE <noreply@scanin.local>').trim(),
+    brevoApiKey,
+    resendApiKey,
+    smtpHost,
+    smtpPort: Number(process.env.SMTP_PORT) || 465,
+    smtpUser: (process.env.SMTP_USER || '').trim(),
+    smtpPass: (process.env.SMTP_PASS || '').trim(),
   };
 }
 

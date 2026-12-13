@@ -25,6 +25,24 @@
     }
   };
 
+  function skPlural(n, one, few, many) {
+    const abs = Math.abs(Number(n) || 0);
+    if (abs === 1) return `${n} ${one}`;
+    if (abs >= 2 && abs <= 4) return `${n} ${few}`;
+    return `${n} ${many}`;
+  }
+
+  const SIMILAR_STOP_WORDS = new Set([
+    'ako', 'ale', 'alebo', 'ani', 'asi', 'aby', 'bez', 'bol', 'bola', 'bolo', 'bude',
+    'cez', 'cim', 'dal', 'ich', 'ide', 'iba', 'iny', 'ina', 'ine', 'jeho', 'jej', 'jemu',
+    'kam', 'kde', 'ked', 'kedy', 'kto', 'ktory', 'ktora', 'ktore', 'len', 'lebo', 'mam',
+    'mame', 'mas', 'mat', 'medzi', 'mne', 'moj', 'moja', 'moje', 'moze', 'mozem', 'musi',
+    'nad', 'nam', 'nas', 'nez', 'nie', 'niekto', 'nic', 'pod', 'pre', 'preco', 'pred',
+    'pri', 'prosim', 'sme', 'som', 'ste', 'tak', 'tam', 'ten', 'tento', 'tato', 'toto',
+    'tie', 'vam', 'vas', 'velmi', 'viac', 'vsetko', 'the', 'and', 'for', 'how', 'with',
+    'from', 'that', 'this',
+  ]);
+
   const preferredTheme = () => {
     try {
       return localStorage.getItem('scanin_theme_v2') || 'light';
@@ -95,7 +113,7 @@
     mentorSubject: 'all',
     mentorEdit: null,
     mentorEditOwner: null,
-    catalogFaculty: null,
+    catalogFaculty: 'all',
     ics: [],
     importNotice: '',
   };
@@ -148,9 +166,20 @@
 
   function requireRegistered(actionLabel) {
     if (!S.isGuest && S.user) return true;
-    toast(`${actionLabel} je dostupné až po registrácii alebo prihlásení.`);
+    const femActions = new Set(['Táto sekcia', 'Úprava predmetov', 'Zmena stavu otázky', 'Žiadosť o pomoc mentorovi']);
+    const mascActions = new Set(['Súkromný chat', 'Import rozvrhu', 'Profil mentora']);
+    const plurActions = new Set(['Žiadosti o pomoc', 'Súkromné správy', 'Stretnutia']);
+    const avail = femActions.has(actionLabel)
+      ? 'je dostupná'
+      : mascActions.has(actionLabel)
+        ? 'je dostupný'
+        : plurActions.has(actionLabel)
+          ? 'sú dostupné'
+          : 'je dostupné';
+    toast(`${actionLabel} ${avail} až po registrácii alebo prihlásení.`);
     S.authTab = 'register';
-    S.authError = `${actionLabel} vyžaduje účet. Zaregistruj sa alebo sa prihlás nižšie.`;
+    const verb = plurActions.has(actionLabel) ? 'vyžadujú' : 'vyžaduje';
+    S.authError = `${actionLabel} ${verb} účet. Zaregistruj sa alebo sa prihlás nižšie.`;
     nav('auth');
     return false;
   }
@@ -177,9 +206,7 @@
   }
 
   function activeFaculty() {
-    if (S.catalogFaculty) return S.catalogFaculty;
-    if (S.user?.isMentor) return 'recommended';
-    return S.user?.faculty || 'FEI';
+    return S.catalogFaculty || 'all';
   }
 
   function visibleCatalog(s) {
@@ -204,7 +231,7 @@
         words.some((w) => normalize(s.title).includes(w))
       );
     }
-    return f === 'all' ? !!facultyOfSubject(s) : facultyOfSubject(s) === f;
+    return f === 'all' ? true : facultyOfSubject(s) === f;
   }
 
   function catalogSearch(query, fac = 'all', limit = 24) {
@@ -273,7 +300,7 @@
       </div>
       <h3 style="margin-top:12px">${esc(q.title)}</h3>
       <p>${esc(q.body).slice(0, 185)}</p>
-      <div class="meta">${esc(q.author)} · ${formatDate(q.createdAt)} · ${countAnswered(q)} odpovedí</div>
+      <div class="meta">${esc(q.author)} · ${formatDate(q.createdAt)} · ${skPlural(countAnswered(q), 'odpoveď', 'odpovede', 'odpovedí')}</div>
     </article>`;
 
   // ==================== AUTH & QR VIEWS ====================
@@ -490,7 +517,7 @@
       ${
         !S.isGuest && u.messages + u.pending + u.meetings
           ? `<div class="note">
-               Máš ${u.messages + u.pending + u.meetings} nové upozornenia.
+               Máš ${skPlural(u.messages + u.pending + u.meetings, 'nové upozornenie', 'nové upozornenia', 'nových upozornení')}.
                ${action('Otvoriť správy', 'nav:messages', 'small')}
                ${action('Žiadosti', 'nav:requests', 'secondary small')}
                ${action('Stretnutia', 'nav:meetings', 'secondary small')}
@@ -558,7 +585,7 @@
             (s) =>
               `<button type="button" data-act="subject:${esc(s.id)}"><strong>${esc(s.title)}</strong><small>${
                 mine(s) ? 'Môj predmet' : esc(subjectPeriod(s))
-              }</small></button>`
+              }${s.faculty ? ` · ${esc(s.faculty)}` : ''}</small></button>`
           )
           .join('')
       : '<div class="catalog-badge">Žiadny predmet sa nenašiel. Môžeš ho pridať ručne.</div>';
@@ -566,6 +593,14 @@
 
   function subjects() {
     const personal = S.subjects.filter(mine);
+    const fac = activeFaculty();
+    const facChips = [
+      ['all', 'Všetky fakulty'],
+      ['FEI', 'FEI'],
+      ['SvF', 'SvF'],
+      ['FBERG', 'FBERG'],
+      ...(S.user?.isMentor ? [['recommended', 'Odporúčané']] : []),
+    ];
     return `
       <div class="eyebrow">Moje štúdium</div>
       <h1 class="title">Predmety</h1>
@@ -577,6 +612,11 @@
       <h2 class="section">Moje predmety (${personal.length})</h2>
       ${personal.length ? personal.map(cardSubject).join('') : empty('Zatiaľ nemáš žiadne predmety. Pridaj ich ručne alebo nahraj rozvrh.')}
       <h2 class="section">Vyhľadať predmet</h2>
+      <div class="actions" id="subjectFaculties">
+        ${facChips
+          .map(([code, label]) => `<button type="button" class="chip ${fac === code ? 'on' : ''}" data-act="faculty:${esc(code)}">${esc(label)}</button>`)
+          .join('')}
+      </div>
       <label class="field">
         <span>Názov predmetu</span>
         <input id="subjectSearch" value="${esc(S.subjectQuery)}" placeholder="Začni písať, napr. matematika…" autocomplete="off">
@@ -606,7 +646,7 @@
       </div>
       <div class="between">
         <h2 class="section">Otázky k predmetu</h2>
-        <span class="badge">${qs.length} otázok</span>
+        <span class="badge">${skPlural(qs.length, 'otázka', 'otázky', 'otázok')}</span>
       </div>
       ${qs.length ? qs.map(cardQ).join('') : empty('Zatiaľ bez otázok. Buď prvý, kto sa opýta.')}
     `;
@@ -622,10 +662,10 @@
         <label class="field">
           <span>Fakulta</span>
           <select id="catalogFaculty">
-            <option value="all">Všetky fakulty</option>
-            <option value="FEI" ${S.user?.faculty === 'FEI' ? 'selected' : ''}>FEI</option>
-            <option value="FBERG" ${S.user?.faculty === 'FBERG' ? 'selected' : ''}>FBERG</option>
-            <option value="SvF" ${S.user?.faculty === 'SvF' ? 'selected' : ''}>SvF</option>
+            <option value="all" selected>Všetky fakulty</option>
+            <option value="FEI">FEI</option>
+            <option value="FBERG">FBERG</option>
+            <option value="SvF">SvF</option>
           </select>
         </label>
         <label class="field">
@@ -697,7 +737,7 @@
       <form id="questionForm" class="card">
         <label class="field">
           <span>Predmet *</span>
-          <select name="subjectId" required>
+          <select name="subjectId" id="newQuestionSubject" required>
             ${S.subjects
               .map((s) => `<option value="${esc(s.id)}" ${s.id === sid ? 'selected' : ''}>${esc(s.title)}</option>`)
               .join('')}
@@ -729,20 +769,40 @@
       box.innerHTML = '';
       return;
     }
-    const words = q.split(/\s+/).filter((x) => x.length >= 3);
-    const results = S.questions
-      .map((item) => ({
-        item,
-        score: words.reduce(
-          (score, w) =>
-            score +
-            (normalize(item.title).includes(w) ? 3 : 0) +
-            (normalize(item.body).includes(w) ? 1 : 0) +
-            (normalize(getSubject(item.subjectId)?.title).includes(w) ? 1 : 0),
-          0
-        ),
-      }))
-      .filter((x) => x.score > 0)
+    const words = q
+      .split(/[^a-z0-9]+/)
+      .filter((x) => x.length >= 3 && !SIMILAR_STOP_WORDS.has(x));
+    if (!words.length) {
+      box.style.display = 'none';
+      box.innerHTML = '';
+      return;
+    }
+    const selectedSubjectId = $('newQuestionSubject')?.value || '';
+    const candidates = selectedSubjectId
+      ? S.questions.filter((item) => item.subjectId === selectedSubjectId)
+      : S.questions;
+
+    const tokenMatches = (tokens, w, weight) =>
+      tokens.some(
+        (t) =>
+          t === w ||
+          (w.length >= 4 && t.startsWith(w)) ||
+          (t.length >= 4 && w.startsWith(t)) ||
+          (w.length >= 6 && t.length >= 6 && t.startsWith(w.slice(0, -1)))
+      )
+        ? weight
+        : 0;
+
+    const results = candidates
+      .map((item) => {
+        const titleTokens = normalize(item.title).split(/[^a-z0-9]+/).filter(Boolean);
+        const bodyTokens = normalize(item.body).split(/[^a-z0-9]+/).filter(Boolean);
+        return {
+          item,
+          score: words.reduce((acc, w) => acc + tokenMatches(titleTokens, w, 3) + tokenMatches(bodyTokens, w, 1), 0),
+        };
+      })
+      .filter((x) => x.score >= 2)
       .sort((a, b) => b.score - a.score)
       .slice(0, 6);
 
@@ -757,7 +817,7 @@
               )} · ${item.solved ? 'Vyriešené' : 'Otvorené'}</small></button>`
           )
           .join('')
-      : '<div class="catalog-badge">Zatiaľ sme nenašli podobnú otázku. Môžeš vytvoriť novú.</div>';
+      : '<div class="catalog-badge">Zatiaľ sme nenašli podobnú otázku v tomto predmete. Môžeš vytvoriť novú.</div>';
   }
 
   function question() {
@@ -1400,14 +1460,15 @@
             </div>
           </div>
           ${
-            msgs
-              .map(
-                (m) => `
+            msgs.length
+              ? msgs
+                  .map(
+                    (m) => `
               <div class="chat-row ${m.senderId === S.user.id ? 'mine' : ''}">
                 <div class="chat-bubble">
                   <div class="chat-person">${esc(profileById(m.senderId)?.name || 'Študent')} · ${new Date(
-                  m.createdAt
-                ).toLocaleTimeString('sk-SK', { hour: '2-digit', minute: '2-digit' })}${m.editedAt ? ' · upravené' : ''}</div>
+                      m.createdAt
+                    ).toLocaleTimeString('sk-SK', { hour: '2-digit', minute: '2-digit' })}${m.editedAt ? ' · upravené' : ''}</div>
                   ${
                     m.deleted
                       ? '<p class="deleted-msg">Správa bola odstránená</p>'
@@ -1423,8 +1484,11 @@
                   }
                 </div>
               </div>`
-              )
-              .join('') || empty('Zatiaľ tu nie sú správy.')
+                  )
+                  .join('')
+              : !r.description || r.requestDeleted
+                ? empty('Zatiaľ tu nie sú správy.')
+                : ''
           }
         </div>
         <form id="messageForm" class="chat-composer">
@@ -1592,7 +1656,7 @@
                      <button type="button" class="mini-button" data-act="nav:meetings">Stretnutia ${u.meetings ? `(${u.meetings})` : ''}</button>
                      <button type="button" class="mini-button" data-act="logout">Odhlásiť</button>`
               }
-              <div class="avatar">${esc((S.user?.name || 'H').charAt(0).toUpperCase())}</div>
+              <button type="button" class="avatar ${active === 'settings' ? 'active' : ''}" data-act="${S.isGuest ? 'go-auth' : 'nav:settings'}" title="${S.isGuest ? 'Prihlásiť sa' : 'Účet a nastavenia'}" aria-label="${S.isGuest ? 'Prihlásiť sa' : 'Otvoriť nastavenia účtu'}">${esc((S.user?.name || 'H').charAt(0).toUpperCase())}</button>
             </div>
           </header>
           <div class="page">
@@ -1918,6 +1982,11 @@
     }
     if (cmd === 'term') {
       S.term = val;
+      render();
+      return;
+    }
+    if (cmd === 'faculty') {
+      S.catalogFaculty = val;
       render();
       return;
     }
@@ -2364,7 +2433,20 @@
     }
 
     if (f.id === 'messageForm') {
+      if (f.dataset.sending === '1') return;
       const file = f.elements['attachment']?.files?.[0];
+      if (!String(d.body || '').trim() && !file) {
+        toast('Napíš správu alebo prilož súbor.');
+        return;
+      }
+      const btn = f.querySelector('button[type="submit"]');
+      const restoreBtn = () => {
+        delete f.dataset.sending;
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Odoslať správu';
+        }
+      };
       const sendMsg = async (attachment) => {
         try {
           await api(`/api/requests/${encodeURIComponent(S.requestId)}/messages`, {
@@ -2376,6 +2458,7 @@
           toast(attachment ? 'Správa s prílohou odoslaná.' : 'Správa odoslaná.');
         } catch (err) {
           toast(err.message);
+          restoreBtn();
         }
       };
 
@@ -2384,11 +2467,24 @@
           toast('Povolené: PNG, JPEG, WEBP, PDF do 1 MB.');
           return;
         }
+        f.dataset.sending = '1';
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = 'Odosielam…';
+        }
         const reader = new FileReader();
         reader.onload = () => sendMsg({ name: file.name.slice(0, 100), data: reader.result });
-        reader.onerror = () => toast('Prílohu sa nepodarilo načítať.');
+        reader.onerror = () => {
+          toast('Prílohu sa nepodarilo načítať.');
+          restoreBtn();
+        };
         reader.readAsDataURL(file);
       } else {
+        f.dataset.sending = '1';
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = 'Odosielam…';
+        }
         await sendMsg(undefined);
       }
       return;
@@ -2413,6 +2509,10 @@
     if (e.target.id === 'catalogFaculty') {
       const f = $('catalogInput');
       if (f) f.dispatchEvent(new Event('input', { bubbles: true }));
+      return;
+    }
+    if (e.target.id === 'newQuestionSubject') {
+      showSimilarQuestions($('newQuestionTitle')?.value || '');
       return;
     }
     if (e.target.id === 'mentorSubjectFilter') {

@@ -377,7 +377,7 @@ async function handleApi(db, req, res, urlObj, config) {
       const email = String(body.email || '').trim().toLowerCase().slice(0, 120);
       const password = String(body.password || '');
       const faculty = FACULTIES.has(body.faculty) ? body.faculty : 'FEI';
-      const year = Math.max(1, Math.min(6, Number(body.year) || 1));
+      const year = Math.max(1, Math.min(7, Number(body.year) || 1));
 
       if (name.length < 2) return sendJson(res, 400, { error: 'Meno musí mať aspoň 2 znaky.' });
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -677,7 +677,7 @@ async function handleApi(db, req, res, urlObj, config) {
       const user = requireAuth(db, req, res);
       if (!user) return;
       const body = await readJsonBody(req);
-      const year = Math.max(1, Math.min(6, Number(body.year) || 1));
+      const year = Math.max(1, Math.min(7, Number(body.year) || 1));
       const faculty = FACULTIES.has(body.faculty) ? body.faculty : user.faculty;
       const languages = String(body.languages || '').trim().slice(0, 90) || 'SK';
       const bio = String(body.bio || '').trim().slice(0, 600);

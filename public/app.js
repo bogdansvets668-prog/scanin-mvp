@@ -32,6 +32,18 @@
     return `${n} ${many}`;
   }
 
+  const YEAR_LABELS = {
+    1: '1. ročník Bc.',
+    2: '2. ročník Bc.',
+    3: '3. ročník Bc.',
+    4: '4. ročník Bc.',
+    5: '1. ročník Ing.',
+    6: '2. ročník Ing.',
+    7: 'PhD.',
+  };
+  const YEAR_OPTIONS = [1, 2, 3, 4, 5, 6, 7];
+  const yearLabel = (y) => YEAR_LABELS[Number(y)] || `${Number(y) || 1}. ročník Bc.`;
+
   const SIMILAR_STOP_WORDS = new Set([
     'ako', 'ale', 'alebo', 'ani', 'asi', 'aby', 'bez', 'bol', 'bola', 'bolo', 'bude',
     'cez', 'cim', 'dal', 'ich', 'ide', 'iba', 'iny', 'ina', 'ine', 'jeho', 'jej', 'jemu',
@@ -409,7 +421,7 @@
                      <label class="field" style="flex:1;min-width:130px;margin:0">
                        <span>Ročník</span>
                        <select name="year">
-                         ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}">${n}. ročník</option>`).join('')}
+                         ${YEAR_OPTIONS.map((n) => `<option value="${n}">${YEAR_LABELS[n]}</option>`).join('')}
                        </select>
                      </label>
                    </div>
@@ -1213,7 +1225,7 @@
             (p) => `
             <div class="card">
               <div class="between"><h3>${esc(p.name)}</h3><span class="badge">Mentor</span></div>
-              <p>${esc(String(p.year))}. ročník · ${esc(p.languages)} · ${esc(p.faculty)}</p>
+              <p>${esc(yearLabel(p.year))} · ${esc(p.languages)} · ${esc(p.faculty)}</p>
               <p>${esc(p.bio || 'Pomoc pri štúdiu.')}</p>
               <div class="line">
                 ${p.subjectIds
@@ -1236,7 +1248,7 @@
     return `
       <div class="eyebrow">Mentori</div>
       <h1 class="title">${esc(p.name)}</h1>
-      <p class="sub">${esc(p.year)}. ročník · ${esc(p.languages)} · ${esc(p.bio || 'Študentská pomoc')}</p>
+      <p class="sub">${esc(yearLabel(p.year))} · ${esc(p.languages)} · ${esc(p.bio || 'Študentská pomoc')}</p>
       <form id="requestForm" class="card">
         <h3>Požiadať o pomoc</h3>
         <label class="field">
@@ -1273,7 +1285,7 @@
         <label class="field">
           <span>Rok štúdia</span>
           <select name="year">
-            ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${p.year === n ? 'selected' : ''}>${n}. ročník</option>`).join('')}
+            ${YEAR_OPTIONS.map((n) => `<option value="${n}" ${p.year === n ? 'selected' : ''}>${YEAR_LABELS[n]}</option>`).join('')}
           </select>
         </label>
         <label class="field"><span>Jazyky</span><input name="languages" maxlength="90" value="${esc(p.languages)}"></label>

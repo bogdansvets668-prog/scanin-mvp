@@ -152,8 +152,7 @@
     return data;
   }
 
-  async function loadBootstrap() {
-    const data = await api('/api/bootstrap');
+  function applyBootstrapData(data) {
     S.user = data.user;
     S.isGuest = Boolean(data.isGuest);
     S.config = data.config || S.config;
@@ -167,6 +166,10 @@
     S.meetings = data.meetings || [];
     S.readAt = data.readAt || {};
     S.requestSeen = data.requestSeen || {};
+  }
+
+  async function loadBootstrap() {
+    applyBootstrapData(await api('/api/bootstrap'));
   }
 
   function nav(view, extras = {}) {
@@ -1422,20 +1425,9 @@
     `;
   }
 
-  function chatPage() {
-    if (!requireRegistered('Súkromný chat')) return '';
-    const r = requestById(S.requestId);
-    if (!r || !accepted(r) || !party(r)) {
-      return `<div class="note">Na túto konverzáciu nemáš prístup.</div>${action('← Správy', 'nav:messages')}`;
-    }
+  function chatThreadHtml(r) {
     const msgs = S.messages.filter((m) => m.requestId === r.id);
-    const meets = S.meetings.filter((m) => m.requestId === r.id);
     return `
-      <div class="eyebrow">Súkromný chat</div>
-      <h1 class="title">${esc(buddy(r)?.name || 'Študent')}</h1>
-      <p class="sub">${esc(getSubject(r.subjectId)?.title || 'Predmet')} · individuálna pomoc</p>
-      <div class="card">
-        <div class="chat-thread">
           <div class="chat-row ${r.studentId === S.user.id ? 'mine' : ''}">
             <div class="chat-bubble">
               <div class="chat-person">${esc(profileById(r.studentId)?.name || 'Študent')} · ${new Date(
@@ -1487,19 +1479,14 @@
                 ? empty('Zatiaľ tu nie sú správy.')
                 : ''
           }
-        </div>
-        <form id="messageForm" class="chat-composer">
-          <label class="field"><span>Napísať správu</span><textarea name="body" maxlength="4000" placeholder="Napíš správu..."></textarea></label>
-          <label class="field"><span>Príloha (obrázok alebo PDF, max. 1 MB)</span><input type="file" name="attachment" accept="image/png,image/jpeg,image/webp,application/pdf"></label>
-          <button class="btn" type="submit">Odoslať správu</button>
-        </form>
-      </div>
-      <div class="card">
-        <h3>Stretnutie na univerzite?</h3>
-        <p>Dohodnite si dobrovoľné stretnutie na verejnom mieste.</p>
-        ${meets
-          .map(
-            (m) => `
+    `;
+  }
+
+  function chatMeetingsHtml(r) {
+    const meets = S.meetings.filter((m) => m.requestId === r.id);
+    return meets
+      .map(
+        (m) => `
             <div class="sample">
               <strong>${esc(m.place)}</strong> · ${esc(m.startsAt.replace('T', ' '))}<br>
               Navrhol(a): ${esc(profileById(m.proposerId)?.name || 'Študent')} · ${esc(m.status)}
@@ -1513,8 +1500,34 @@
                   : ''
               }
             </div>`
-          )
-          .join('')}
+      )
+      .join('');
+  }
+
+  function chatPage() {
+    if (!requireRegistered('Súkromný chat')) return '';
+    const r = requestById(S.requestId);
+    if (!r || !accepted(r) || !party(r)) {
+      return `<div class="note">Na túto konverzáciu nemáš prístup.</div>${action('← Správy', 'nav:messages')}`;
+    }
+    return `
+      <div class="eyebrow">Súkromný chat</div>
+      <h1 class="title">${esc(buddy(r)?.name || 'Študent')}</h1>
+      <p class="sub">${esc(getSubject(r.subjectId)?.title || 'Predmet')} · individuálna pomoc</p>
+      <div class="card">
+        <div class="chat-thread">
+          ${chatThreadHtml(r)}
+        </div>
+        <form id="messageForm" class="chat-composer">
+          <label class="field"><span>Napísať správu</span><textarea name="body" maxlength="4000" placeholder="Napíš správu..."></textarea></label>
+          <label class="field"><span>Príloha (obrázok alebo PDF, max. 1 MB)</span><input type="file" name="attachment" accept="image/png,image/jpeg,image/webp,application/pdf"></label>
+          <button class="btn" type="submit">Odoslať správu</button>
+        </form>
+      </div>
+      <div class="card">
+        <h3>Stretnutie na univerzite?</h3>
+        <p>Dohodnite si dobrovoľné stretnutie na verejnom mieste.</p>
+        <div class="chat-meetings">${chatMeetingsHtml(r)}</div>
         <form id="meetingForm">
           <label class="field"><span>Dátum a čas *</span><input type="datetime-local" name="startsAt" required></label>
           <label class="field"><span>Miesto *</span><input name="place" maxlength="140" required placeholder="Napr. knižnica TUKE"></label>
@@ -2537,6 +2550,118 @@
     }
   });
 
+  let livePollBusy = false;
+
+  function liveSyncSignature() {
+    return JSON.stringify({
+      r: S.requests.map((x) => [x.id, x.status, x.description, x.requestDeleted]),
+      m: S.messages.map((x) => [x.id, x.body, x.editedAt, x.deleted, x.attachment?.name]),
+      mt: S.meetings.map((x) => [x.id, x.status]),
+      ra: S.readAt,
+      rs: S.requestSeen,
+    });
+  }
+
+  async function pollLiveUpdates() {
+    if (
+      livePollBusy ||
+      document.visibilityState !== 'visible' ||
+      !S.user ||
+      S.isGuest ||
+      S.view === 'auth'
+    ) {
+      return;
+    }
+    livePollBusy = true;
+    const startUserId = S.user.id;
+    const startView = S.view;
+    const startRequestId = S.requestId;
+    const beforeSig = liveSyncSignature();
+    try {
+      const data = await api('/api/bootstrap');
+      if (
+        !S.user ||
+        S.user.id !== startUserId ||
+        S.isGuest ||
+        S.view !== startView ||
+        S.requestId !== startRequestId ||
+        data.isGuest ||
+        data.user?.id !== startUserId
+      ) {
+        return;
+      }
+
+      const prevMsgs =
+        startView === 'chat' && startRequestId
+          ? S.messages.filter((m) => m.requestId === startRequestId)
+          : [];
+      const prevOpenReq =
+        startView === 'chat' && startRequestId ? requestById(startRequestId) : null;
+      const prevMeets =
+        startView === 'chat' && startRequestId
+          ? S.meetings.filter((m) => m.requestId === startRequestId)
+          : [];
+
+      applyBootstrapData(data);
+      if (liveSyncSignature() === beforeSig) return;
+
+      if (S.view === 'chat' && S.requestId === startRequestId) {
+        const r = requestById(S.requestId);
+        if (!r || !accepted(r) || !party(r)) {
+          nav('messages');
+          return;
+        }
+        const nextMsgs = S.messages.filter((m) => m.requestId === r.id);
+        const nextMeets = S.meetings.filter((m) => m.requestId === r.id);
+        const threadChanged =
+          prevMsgs.length !== nextMsgs.length ||
+          prevOpenReq?.description !== r.description ||
+          prevOpenReq?.requestDeleted !== r.requestDeleted ||
+          JSON.stringify(prevMsgs) !== JSON.stringify(nextMsgs);
+        if (threadChanged) {
+          const threadEl = document.querySelector('.chat-thread');
+          if (threadEl) {
+            const prevScroll = threadEl.scrollTop;
+            threadEl.innerHTML = chatThreadHtml(r);
+            if (nextMsgs.length > prevMsgs.length) {
+              threadEl.scrollTop = threadEl.scrollHeight;
+            } else {
+              threadEl.scrollTop = prevScroll;
+            }
+          }
+        }
+        if (JSON.stringify(prevMeets) !== JSON.stringify(nextMeets)) {
+          const meetingsEl = document.querySelector('.chat-meetings');
+          if (meetingsEl) meetingsEl.innerHTML = chatMeetingsHtml(r);
+        }
+        const last = nextMsgs[nextMsgs.length - 1];
+        const readKey = `${S.user.id}:${r.id}`;
+        if (
+          last &&
+          last.senderId !== S.user.id &&
+          (!S.readAt[readKey] || last.createdAt > S.readAt[readKey])
+        ) {
+          S.readAt[readKey] = last.createdAt;
+          api(`/api/requests/${encodeURIComponent(r.id)}/read`, { method: 'POST' }).catch(() => {});
+        }
+        return;
+      }
+
+      if (
+        ['messages', 'requests', 'meetings', 'home'].includes(S.view) &&
+        !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)
+      ) {
+        const y = window.scrollY;
+        render();
+        window.scrollTo({ top: y, behavior: 'instant' });
+      }
+    } catch {
+      // Ignore transient network errors during background sync
+    } finally {
+      livePollBusy = false;
+    }
+  }
+
   async function boot() {
     try {
       const me = await api('/api/auth/me');
@@ -2564,4 +2689,8 @@
   }
 
   boot();
+  setInterval(pollLiveUpdates, 4000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') pollLiveUpdates();
+  });
 })();

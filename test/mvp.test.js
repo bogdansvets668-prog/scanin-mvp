@@ -434,3 +434,58 @@ test('Static assets and QR SVG generator work offline without leaking backup fil
     await app.close();
   }
 });
+
+test('Self-service account deletion removes user data and allows immediate re-registration', async () => {
+  const app = startTestServer();
+  try {
+    const anonDel = await app.req('/api/auth/account', { method: 'DELETE' });
+    assert.equal(anonDel.status, 401);
+
+    const acc = await app.registerVerifiedStudent({
+      name: 'Video Tester',
+      email: 'video.tester@student.tuke.sk',
+      password: 'secret123',
+    });
+
+    const subj = app.db.prepare('SELECT id FROM subjects LIMIT 1').get();
+    const qRes = await app.req('/api/questions', {
+      method: 'POST',
+      cookie: acc.cookie,
+      body: JSON.stringify({
+        subjectId: subj.id,
+        title: 'Dočasná otázka na vymazanie účtu',
+        body: 'Testovací popis otázky pred odstránením účtu.',
+      }),
+    });
+    assert.equal(qRes.status, 201);
+
+    const delRes = await app.req('/api/auth/account', {
+      method: 'DELETE',
+      cookie: acc.cookie,
+    });
+    assert.equal(delRes.status, 200);
+    assert.equal(delRes.json.ok, true);
+
+    const meAfter = await app.req('/api/auth/me', { cookie: acc.cookie });
+    assert.equal(meAfter.json.authenticated, false);
+
+    const loginAfter = await app.req('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email: 'video.tester@student.tuke.sk', password: 'secret123' }),
+    });
+    assert.equal(loginAfter.status, 401);
+
+    const guestBoot = await app.req('/api/bootstrap');
+    assert.equal(guestBoot.status, 200);
+    assert.ok(!guestBoot.json.questions.some((q) => q.title === 'Dočasná otázka na vymazanie účtu'));
+
+    const reAcc = await app.registerVerifiedStudent({
+      name: 'Video Tester 2',
+      email: 'video.tester@student.tuke.sk',
+      password: 'newpassword123',
+    });
+    assert.equal(reAcc.json.user.email, 'video.tester@student.tuke.sk');
+  } finally {
+    await app.close();
+  }
+});

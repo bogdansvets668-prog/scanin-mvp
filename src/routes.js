@@ -651,6 +651,25 @@ async function handleApi(db, req, res, urlObj, config) {
       return sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearSessionCookie(req) });
     }
 
+    if (method === 'DELETE' && pathname === '/api/auth/account') {
+      const user = requireAuth(db, req, res);
+      if (!user) return;
+      db.exec('BEGIN');
+      try {
+        db.prepare('DELETE FROM answers WHERE author_id = ?').run(user.id);
+        db.prepare('DELETE FROM questions WHERE author_id = ?').run(user.id);
+        if (user.email) {
+          db.prepare('DELETE FROM email_verifications WHERE LOWER(email) = LOWER(?)').run(user.email);
+        }
+        db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+      return sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearSessionCookie(req) });
+    }
+
     if (method === 'GET' && pathname === '/api/bootstrap') {
       const user = getSessionUser(db, req);
       if (!user && !config.allowGuestMode) {

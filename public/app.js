@@ -1607,6 +1607,13 @@
                    ${action('Odhlásiť sa', 'logout', 'danger')}
                  </div>
                </form>
+             </div>
+             <div class="card">
+               <h3>Vymazanie účtu</h3>
+               <p>Trvalo odstráni tvoj účet, profil, otázky, žiadosti a správy z aplikácie. Po vymazaní sa môžeš kedykoľvek znova zaregistrovať.</p>
+               <div class="actions">
+                 ${action('Vymazať účet', 'delete-account', 'danger')}
+               </div>
              </div>`
       }
 
@@ -1906,6 +1913,31 @@
       S.authError = '';
       nav('auth');
       toast('Odhlásený.');
+      return;
+    }
+    if (cmd === 'delete-account') {
+      if (!confirm('Naozaj chceš natrvalo vymazať svoj účet aj všetky svoje dáta?')) return;
+      try {
+        await api('/api/auth/account', { method: 'DELETE' });
+        S.user = null;
+        S.isGuest = false;
+        S.mySubjectIds = [];
+        S.mySubjectTerms = {};
+        S.requests = [];
+        S.messages = [];
+        S.meetings = [];
+        S.readAt = {};
+        S.requestSeen = {};
+        S.mentorEdit = null;
+        S.mentorEditOwner = null;
+        S.pendingVerification = null;
+        S.authTab = 'register';
+        S.authError = '';
+        nav('auth');
+        toast('Účet bol vymazaný.');
+      } catch (err) {
+        toast(err.message);
+      }
       return;
     }
     if (cmd === 'update-qr-url') {
